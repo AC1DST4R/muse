@@ -16,6 +16,10 @@ export class AudioEngine {
   private objectUrl: string | null = null;
   private pitchSemitones = 0;
   private initPromise: Promise<void> | null = null;
+  /** True while a new source is being loaded, so the old element's pause is ignored. */
+  private switchingSource = false;
+  /** What the listener asked for: play, even if the audio data is not ready yet. */
+  private wantedPlayback = false;
 
   onTime: (time: number) => void = () => {};
   onDuration: (duration: number) => void = () => {};
@@ -26,12 +30,25 @@ export class AudioEngine {
   constructor() {
     this.audio = new Audio();
     this.audio.preload = 'auto';
+    this.audio.setAttribute('playsinline', '');
+    // Some browsers (iOS Safari, hardware media keys) only route a media
+    // element to the OS when it is part of the document.
+    this.audio.style.display = 'none';
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(this.audio);
+    }
     this.audio.addEventListener('timeupdate', () => this.onTime(this.audio.currentTime));
     this.audio.addEventListener('durationchange', () => this.onDuration(this.audio.duration));
     this.audio.addEventListener('loadedmetadata', () => this.onDuration(this.audio.duration));
     this.audio.addEventListener('ended', () => this.onEnded());
     this.audio.addEventListener('play', () => this.onPlayState(true));
-    this.audio.addEventListener('pause', () => this.onPlayState(false));
+    this.audio.addEventListener('pause', () => {
+      // Browsers fire `pause` right before `ended`, and replacing the source
+      // pauses the old element. Neither one is a user pause.
+      if (this.switchingSource || this.audio.ended) return;
+      this.wantedPlayback = false;
+      this.onPlayState(false);
+    });
     this.audio.addEventListener('error', () => {
       if (this.audio.src) this.onError('This file could not be played by your browser.');
     });
@@ -123,11 +140,20 @@ export class AudioEngine {
   load(blob: Blob): void {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = URL.createObjectURL(blob);
+    this.switchingSource = true;
     this.audio.src = this.objectUrl;
     this.audio.load();
+    window.setTimeout(() => {
+      this.switchingSource = false;
+    }, 400);
+    // The listener already asked to play, so start as soon as data arrives.
+    if (this.wantedPlayback) void this.play();
   }
 
   async play(): Promise<void> {
+    this.wantedPlayback = true;
+    // No source yet: the pending load() starts playback when the blob is ready.
+    if (!this.audio.src) return;
     try {
       await this.init();
       await this.audio.play();
@@ -138,6 +164,7 @@ export class AudioEngine {
   }
 
   pause(): void {
+    this.wantedPlayback = false;
     this.audio.pause();
   }
 
@@ -159,9 +186,14 @@ export class AudioEngine {
   }
 
   stop(): void {
+    this.wantedPlayback = false;
+    this.switchingSource = true;
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
+    window.setTimeout(() => {
+      this.switchingSource = false;
+    }, 0);
     if (this.objectUrl) {
       URL.revokeObjectURL(this.objectUrl);
       this.objectUrl = null;

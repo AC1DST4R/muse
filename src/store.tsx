@@ -806,8 +806,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (cancelled) return;
       engine.load(blob);
       engine.setSpeed(speedRef.current);
-      await engine.setPitch(pitchRef.current);
-      if (playingRef.current) await engine.play();
+      void engine.setPitch(pitchRef.current);
+      // The engine keeps the play intent across the source swap, so this also
+      // covers a track that ended or was started while the blob was loading.
+      if (playingRef.current) void engine.play();
       const track = tracksRef.current.find((item) => item.id === currentId);
       if (track && lastBumped.current !== currentId) {
         lastBumped.current = currentId;
@@ -943,6 +945,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [playCollection],
   );
+
+  /** Hardware media keys and headphones resume here. */
+  const resumeFromMediaSession = useCallback(() => {
+    if (!currentIdRef.current) {
+      const ids = tracksRef.current.map((track) => track.id);
+      if (ids.length) playCollection(ids, { startId: ids[0] });
+      return;
+    }
+    setPlaying(true);
+  }, [playCollection]);
 
   const toggle = useCallback(() => {
     if (!currentIdRef.current) {
@@ -1138,14 +1150,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
   }, [playing]);
 
+  // Position lets headphones, lock screens and car displays show and scrub the track.
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: speed,
+        position: Math.min(Math.max(time, 0), duration),
+      });
+    } catch {
+      /* older browsers do not expose position state */
+    }
+  }, [duration, speed, time]);
+
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     const session = navigator.mediaSession;
+    const jump = (offset: number) => {
+      const audio = engineRef.current?.audio;
+      if (!audio) return;
+      seek(audio.currentTime + offset);
+    };
     const handlers: Array<[MediaSessionAction, MediaSessionActionHandler | null]> = [
-      ['play', () => setPlaying(true)],
+      ['play', () => resumeFromMediaSession()],
       ['pause', () => setPlaying(false)],
+      ['stop', () => {
+        setPlaying(false);
+        jump(-1e6);
+      }],
       ['nexttrack', () => nextRef.current(true)],
       ['previoustrack', () => previous()],
+      ['seekbackward', (details) => jump(-(details.seekOffset ?? 10))],
+      ['seekforward', (details) => jump(details.seekOffset ?? 10)],
       [
         'seekto',
         (details) => {
@@ -1169,7 +1207,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     };
-  }, [previous, seek]);
+  }, [previous, resumeFromMediaSession, seek]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1183,11 +1221,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         nextRef.current(true);
       } else if (event.code === 'ArrowLeft' && event.shiftKey) {
         previous();
+      } else if (event.code === 'MediaPlayPause') {
+        event.preventDefault();
+        if (playingRef.current) setPlaying(false);
+        else resumeFromMediaSession();
+      } else if (event.code === 'MediaTrackNext') {
+        event.preventDefault();
+        nextRef.current(true);
+      } else if (event.code === 'MediaTrackPrevious') {
+        event.preventDefault();
+        previous();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [previous, toggle]);
+  }, [previous, resumeFromMediaSession, toggle]);
 
   /* ---------------------------- library import/export -------------------- */
 
