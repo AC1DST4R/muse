@@ -50,6 +50,7 @@ export interface Prefs {
   speed: number;
   pitch: number;
   autoPitch: boolean;
+  autoplay: boolean;
   shuffle: boolean;
 }
 

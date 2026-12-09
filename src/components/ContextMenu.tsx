@@ -6,6 +6,7 @@ import {
   Download,
   Gauge,
   Heart,
+  Infinity as InfinityIcon,
   ListPlus,
   ListX,
   Pencil,
@@ -255,6 +256,13 @@ export function ContextMenu() {
         </div>
 
         <div className="menu__sep" />
+        <Item
+          checked={player.autoplay}
+          icon={<InfinityIcon size={14} />}
+          label="Autoplay when the track ends"
+          hint={player.autoplay ? 'on' : 'off'}
+          onClick={() => player.setAutoplay(!player.autoplay)}
+        />
         <Item
           icon={<Tag size={14} />}
           label="Edit tags & artwork…"

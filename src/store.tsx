@@ -53,6 +53,7 @@ const DEFAULT_PREFS: Prefs = {
   speed: 1,
   pitch: 0,
   autoPitch: false,
+  autoplay: true,
   shuffle: false,
 };
 
@@ -72,6 +73,7 @@ export interface PlayerApi {
   speed: number;
   pitch: number;
   autoPitch: boolean;
+  autoplay: boolean;
   effectivePitch: number;
   volume: number;
   muted: boolean;
@@ -88,6 +90,7 @@ export interface PlayerApi {
   setSpeed: (value: number) => void;
   setPitch: (value: number) => void;
   setAutoPitch: (value: boolean) => void;
+  setAutoplay: (value: boolean) => void;
   setVolume: (value: number) => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
@@ -300,6 +303,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSpeedState(stored.speed);
     setPitchState(stored.pitch);
     setAutoPitchState(stored.autoPitch);
+    setAutoplayState(stored.autoplay);
     setVolumeState(stored.volume);
     Promise.all([db.getTracks(user.id), db.getPlaylists(user.id)]).then(([loadedTracks, loadedPlaylists]) => {
       if (!alive) return;
@@ -741,6 +745,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [speed, setSpeedState] = useState(1);
   const [pitch, setPitchState] = useState(0);
   const [autoPitch, setAutoPitchState] = useState(false);
+  const [autoplay, setAutoplayState] = useState(true);
   const [volume, setVolumeState] = useState(0.85);
   const [muted, setMuted] = useState(false);
   const lastBumped = useRef<string | null>(null);
@@ -754,6 +759,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   queueRef.current = queueState;
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const autoplayRef = useRef(autoplay);
+  autoplayRef.current = autoplay;
   const speedRef = useRef(speed);
   speedRef.current = speed;
   const pitchRef = useRef(effectivePitch);
@@ -847,36 +854,75 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [getEngine, notify],
   );
 
-  const goNext = useCallback((manual: boolean) => {
-    const state = queueRef.current;
-    if (!state.queue.length) return;
-    if (state.shuffle) {
-      const nextPointer = state.pointer + 1;
-      if (nextPointer >= state.order.length) {
-        if (state.repeat === 'off' && !manual) {
-          setPlaying(false);
-          engineRef.current?.pause();
-          return;
-        }
-        const freshOrder = trueShuffle(state.queue.map((_, i) => i));
-        setQueueState((prev) => ({ ...prev, order: freshOrder, pointer: 0, index: freshOrder[0] }));
-        return;
-      }
-      setQueueState((prev) => ({ ...prev, pointer: nextPointer, index: prev.order[nextPointer] }));
-      return;
-    }
-    const nextIndex = state.index + 1;
-    if (nextIndex >= state.queue.length) {
-      if (state.repeat === 'off' && !manual) {
+  /** Tracks from the library that the current queue has not used yet. */
+  const leftoverTracks = useCallback((queue: string[]): string[] => {
+    if (!autoplayRef.current) return [];
+    return tracksRef.current.map((track) => track.id).filter((id) => !queue.includes(id));
+  }, []);
+
+  const goNext = useCallback(
+    (manual: boolean) => {
+      const state = queueRef.current;
+      if (!state.queue.length) return;
+      const stopAtEnd = () => {
         setPlaying(false);
         engineRef.current?.pause();
+      };
+      if (state.shuffle) {
+        const nextPointer = state.pointer + 1;
+        if (nextPointer >= state.order.length) {
+          if (state.repeat !== 'off') {
+            const freshOrder = trueShuffle(state.queue.map((_, i) => i));
+            setQueueState((prev) => ({ ...prev, order: freshOrder, pointer: 0, index: freshOrder[0] }));
+            return;
+          }
+          // Autoplay: keep going with library tracks this queue has not played yet.
+          const extra = leftoverTracks(state.queue);
+          if (extra.length) {
+            const base = state.queue.length;
+            const freshOrder = trueShuffle(extra.map((_, i) => base + i));
+            setQueueState((prev) => ({
+              ...prev,
+              queue: [...prev.queue, ...extra],
+              order: [...prev.order, ...freshOrder],
+              pointer: prev.order.length,
+              index: freshOrder[0],
+            }));
+            return;
+          }
+          if (!manual) {
+            stopAtEnd();
+            return;
+          }
+          const reshuffle = trueShuffle(state.queue.map((_, i) => i));
+          setQueueState((prev) => ({ ...prev, order: reshuffle, pointer: 0, index: reshuffle[0] }));
+          return;
+        }
+        setQueueState((prev) => ({ ...prev, pointer: nextPointer, index: prev.order[nextPointer] }));
         return;
       }
-      setQueueState((prev) => ({ ...prev, index: 0 }));
-      return;
-    }
-    setQueueState((prev) => ({ ...prev, index: nextIndex }));
-  }, []);
+      const nextIndex = state.index + 1;
+      if (nextIndex >= state.queue.length) {
+        if (state.repeat !== 'off') {
+          setQueueState((prev) => ({ ...prev, index: 0 }));
+          return;
+        }
+        const extra = leftoverTracks(state.queue);
+        if (extra.length) {
+          setQueueState((prev) => ({ ...prev, queue: [...prev.queue, ...extra], index: prev.queue.length }));
+          return;
+        }
+        if (!manual) {
+          stopAtEnd();
+          return;
+        }
+        setQueueState((prev) => ({ ...prev, index: 0 }));
+        return;
+      }
+      setQueueState((prev) => ({ ...prev, index: nextIndex }));
+    },
+    [leftoverTracks],
+  );
   nextRef.current = goNext;
 
   endedRef.current = () => {
@@ -949,6 +995,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAutoPitchState(value);
     setPrefsState((prev) => ({ ...prev, autoPitch: value }));
   }, []);
+
+  const setAutoplay = useCallback(
+    (value: boolean) => {
+      setAutoplayState(value);
+      setPrefsState((prev) => ({ ...prev, autoplay: value }));
+      notifyRef.current(
+        value ? 'Autoplay on — Muse continues with more of your library.' : 'Autoplay off — playback stops at the end of the queue.',
+        'success',
+      );
+    },
+    [],
+  );
 
   const setVolume = useCallback((value: number) => {
     const next = clamp(value, 0, 1);
@@ -1044,6 +1102,74 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       engineRef.current.pause();
     }
   }, [playing]);
+
+  // Title bar + OS media controls (lock screen, keyboard media keys).
+  useEffect(() => {
+    const track = currentId ? tracksRef.current.find((item) => item.id === currentId) : undefined;
+    document.title = track ? `${track.title} — ${track.artist} · Muse` : 'Muse — your music, your rules';
+    if (!('mediaSession' in navigator)) return;
+    const session = navigator.mediaSession;
+    if (!track) {
+      session.metadata = null;
+      return;
+    }
+    let artUrl: string | null = null;
+    let cancelled = false;
+    const base = { title: track.title, artist: track.artist, album: track.album };
+    session.metadata = new MediaMetadata(base);
+    if (track.coverId) {
+      void db.getCover(track.coverId).then((blob) => {
+        if (!blob || cancelled) return;
+        artUrl = URL.createObjectURL(blob);
+        session.metadata = new MediaMetadata({
+          ...base,
+          artwork: [{ src: artUrl, sizes: '512x512', type: blob.type || 'image/jpeg' }],
+        });
+      });
+    }
+    return () => {
+      cancelled = true;
+      if (artUrl) URL.revokeObjectURL(artUrl);
+    };
+  }, [currentId]);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+  }, [playing]);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    const session = navigator.mediaSession;
+    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler | null]> = [
+      ['play', () => setPlaying(true)],
+      ['pause', () => setPlaying(false)],
+      ['nexttrack', () => nextRef.current(true)],
+      ['previoustrack', () => previous()],
+      [
+        'seekto',
+        (details) => {
+          if (typeof details.seekTime === 'number') seek(details.seekTime);
+        },
+      ],
+    ];
+    for (const [action, handler] of handlers) {
+      try {
+        session.setActionHandler(action, handler);
+      } catch {
+        /* action not supported by this browser */
+      }
+    }
+    return () => {
+      for (const [action] of handlers) {
+        try {
+          session.setActionHandler(action, null);
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+  }, [previous, seek]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1218,6 +1344,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       speed,
       pitch,
       autoPitch,
+      autoplay,
       effectivePitch,
       volume,
       muted,
@@ -1234,6 +1361,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSpeed,
       setPitch,
       setAutoPitch,
+      setAutoplay,
       setVolume,
       toggleMute,
       toggleShuffle,
@@ -1246,6 +1374,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [
       addToQueue,
       autoPitch,
+      autoplay,
       clearQueue,
       currentId,
       cycleRepeat,
@@ -1267,6 +1396,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removeFromQueue,
       seek,
       setAutoPitch,
+      setAutoplay,
       setPitch,
       setSpeed,
       setVolume,

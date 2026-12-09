@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Gauge,
   Heart,
+  Infinity as InfinityIcon,
   ListMusic,
   Pause,
   Play,
@@ -104,6 +105,20 @@ export function PlayerBar() {
             onClick={player.cycleRepeat}
           >
             {player.repeat === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
+          </button>
+          <button
+            type="button"
+            className={cn('icon-btn', player.autoplay && 'is-active')}
+            title={
+              player.autoplay
+                ? 'Autoplay on — Muse keeps playing when a track ends'
+                : 'Autoplay off — playback stops at the end of the queue'
+            }
+            aria-label="Autoplay"
+            aria-pressed={player.autoplay}
+            onClick={() => player.setAutoplay(!player.autoplay)}
+          >
+            <InfinityIcon size={16} />
           </button>
         </div>
 
